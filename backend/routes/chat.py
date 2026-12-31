@@ -1,4 +1,4 @@
-"""Health check, text chat, multimodal (photo/video) chat, and attachment routes."""
+"""Health check, authenticated text/multimodal chat, and private attachment routes."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from backend.ai_service import BaseAIProvider, get_ai_service
+from backend.auth_service import get_current_user
 from backend.chat_service import (
     get_attachment_or_raise,
     process_chat_message,
@@ -16,8 +17,9 @@ from backend.config import Settings, get_settings
 from backend.database import check_db_connection, get_db
 from backend.exceptions import ConversationNotFoundError, ValidationFailedError
 from backend.media_service import get_media_path, validate_uploaded_media
-from backend.rate_limiter import create_rate_limit_response, get_client_identifier
-from backend.schemas import ChatRequest, ChatResponse, HealthResponse, LanguageCode
+from backend.models import User
+from backend.rate_limiter import create_rate_limit_response
+from backend.schemas import ChatRequest, ChatResponse, HealthResponse
 
 router = APIRouter(prefix="/api", tags=["Chat & Health"])
 
@@ -37,6 +39,7 @@ def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
         ai_configured=settings.is_ai_configured,
         ai_provider=settings.ai_provider,
         ai_model=settings.ai_model,
+        auth_enabled=True,
     )
 
 
@@ -44,19 +47,21 @@ def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
 async def send_chat_message(
     payload: ChatRequest,
     request: Request,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     ai_service: BaseAIProvider = Depends(get_ai_service),
     settings: Settings = Depends(get_settings),
 ) -> ChatResponse | JSONResponse:
-    """Send a user message (creating or continuing a conversation) and receive an AI reply."""
+    """Send a user message (creating or continuing a private conversation)."""
     if settings.rate_limit_enabled:
         limiter = request.app.state.rate_limiter
-        allowed, retry_after = limiter.check(get_client_identifier(request))
+        allowed, retry_after = limiter.check(f"user:{current_user.id}")
         if not allowed:
             return create_rate_limit_response(retry_after)
 
     return await process_chat_message(
         db=db,
+        user_id=current_user.id,
         ai_service=ai_service,
         settings=settings,
         request=payload,
@@ -74,6 +79,7 @@ async def send_multimodal_chat_message(
     message: str = Form(""),
     conversation_id: str | None = Form(None),
     language: str = Form("auto"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     ai_service: BaseAIProvider = Depends(get_ai_service),
     settings: Settings = Depends(get_settings),
@@ -81,7 +87,7 @@ async def send_multimodal_chat_message(
     """Upload an image or video and receive an AI explanation in the user's language."""
     if settings.rate_limit_enabled:
         limiter = request.app.state.rate_limiter
-        allowed, retry_after = limiter.check(get_client_identifier(request))
+        allowed, retry_after = limiter.check(f"user:{current_user.id}")
         if not allowed:
             return create_rate_limit_response(retry_after)
 
@@ -100,6 +106,7 @@ async def send_multimodal_chat_message(
 
     return await process_multimodal_chat_message(
         db=db,
+        user_id=current_user.id,
         ai_service=ai_service,
         settings=settings,
         message=message,
@@ -109,13 +116,14 @@ async def send_multimodal_chat_message(
     )
 
 
-@router.get("/attachments/{attachment_id}", summary="Retrieve an uploaded photo or video preview")
+@router.get("/attachments/{attachment_id}", summary="Retrieve a private uploaded photo or video")
 def get_attachment(
     attachment_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
-    """Safely serve a stored attachment file belonging to a saved message."""
-    attachment = get_attachment_or_raise(db, attachment_id)
+    """Safely serve a stored attachment file belonging strictly to the current user."""
+    attachment = get_attachment_or_raise(db, attachment_id, user_id=current_user.id)
     file_path = get_media_path(attachment.stored_filename)
     if file_path is None:
         raise ConversationNotFoundError("Attachment file is no longer available.")

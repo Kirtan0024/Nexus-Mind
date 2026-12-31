@@ -32,3 +32,20 @@ def test_security_headers_are_present(client: TestClient) -> None:
     assert response.headers.get("X-Content-Type-Options") == "nosniff"
     assert response.headers.get("X-Frame-Options") == "DENY"
     assert response.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+
+
+def test_normalize_database_url_converts_cloud_postgres_schemes() -> None:
+    from backend.database import normalize_database_url
+
+    assert (
+        normalize_database_url("postgres://user:pass@host:5432/db")
+        == "postgresql+psycopg://user:pass@host:5432/db"
+    )
+    assert (
+        normalize_database_url("postgresql://user:pass@host:5432/db")
+        == "postgresql+psycopg://user:pass@host:5432/db"
+    )
+    assert (
+        normalize_database_url("sqlite:///./data/nexusmind.db")
+        == "sqlite:///./data/nexusmind.db"
+    )

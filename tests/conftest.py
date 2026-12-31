@@ -10,9 +10,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.ai_service import AIResult, BaseAIProvider, ChatTurn, get_ai_service
+from backend.auth_service import create_session, create_user
 from backend.config import Settings, get_settings
 from backend.database import Base, create_db_engine, get_db
 from backend.main import create_app
+from backend.models import User
 
 
 class FakeAIProvider(BaseAIProvider):
@@ -46,7 +48,7 @@ def test_settings(tmp_path: Path) -> Settings:
         database_url=f"sqlite:///{db_file.as_posix()}",
         ai_provider="gemini",
         ai_api_key="test-key-not-real",
-        ai_model="gemini-2.5-flash",
+        ai_model="gemini-3.5-flash-lite",
         rate_limit_enabled=True,
         rate_limit_requests=30,
         rate_limit_window_seconds=60,
@@ -75,11 +77,22 @@ def fake_ai(test_settings: Settings) -> FakeAIProvider:
 
 
 @pytest.fixture()
-def client(
+def test_user(db_session: Session) -> User:
+    return create_user(
+        db_session,
+        name="Test User",
+        email="tester@example.com",
+        password="securepassword123",
+    )
+
+
+@pytest.fixture()
+def anon_client(
     db_session: Session,
     fake_ai: FakeAIProvider,
     test_settings: Settings,
 ) -> Generator[TestClient, None, None]:
+    """Unauthenticated TestClient for testing auth gates and multi-user flows."""
     app = create_app()
 
     def override_get_db() -> Generator[Session, None, None]:
@@ -96,6 +109,39 @@ def client(
     app.dependency_overrides[get_settings] = override_get_settings
 
     with TestClient(app) as test_client:
+        yield test_client
+
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def client(
+    db_session: Session,
+    fake_ai: FakeAIProvider,
+    test_settings: Settings,
+    test_user: User,
+) -> Generator[TestClient, None, None]:
+    """Authenticated TestClient signed in as test_user via real DB session cookie."""
+    app = create_app()
+
+    def override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    def override_get_ai_service() -> BaseAIProvider:
+        return fake_ai
+
+    def override_get_settings() -> Settings:
+        return test_settings
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_ai_service] = override_get_ai_service
+    app.dependency_overrides[get_settings] = override_get_settings
+
+    raw_token, _session = create_session(db_session, test_user, test_settings)
+
+    with TestClient(
+        app, cookies={test_settings.session_cookie_name: raw_token}
+    ) as test_client:
         yield test_client
 
     app.dependency_overrides.clear()

@@ -39,6 +39,70 @@ class HealthResponse(BaseModel):
     ai_configured: bool
     ai_provider: str
     ai_model: str
+    auth_enabled: bool = True
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=6, max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split()).strip()
+        if len(cleaned) < 2:
+            raise ValueError("Please enter your name (at least 2 characters).")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@", 1)[-1] or " " in cleaned:
+            raise ValueError("Please enter a valid email address.")
+        return cleaned
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if len(value) < 6:
+            raise ValueError("Password must be at least 6 characters long.")
+        return value
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    email: str
+    is_admin: bool = False
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def serialize_created_at(self, value: datetime) -> str:
+        return _serialize_utc(value)
+
+
+class AuthResponse(BaseModel):
+    user: UserOut
+    message: str
+
+
+class LogoutResponse(BaseModel):
+    logged_out: bool
+    message: str
 
 
 MediaType = Literal["image", "video"]

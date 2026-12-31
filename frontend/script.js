@@ -37,6 +37,7 @@
   const API_BASE = "";
 
   const state = {
+    currentUser: null,
     conversations: [],
     activeConversationId: null,
     activeTitle: "New Chat",
@@ -53,6 +54,25 @@
 
   // DOM References
   const el = {
+    authScreen: document.getElementById("authScreen"),
+    authThemeToggle: document.getElementById("authThemeToggle"),
+    authVersionBadge: document.getElementById("authVersionBadge"),
+    tabLogin: document.getElementById("tabLogin"),
+    tabRegister: document.getElementById("tabRegister"),
+    authError: document.getElementById("authError"),
+    loginForm: document.getElementById("loginForm"),
+    loginEmail: document.getElementById("loginEmail"),
+    loginPassword: document.getElementById("loginPassword"),
+    loginSubmitBtn: document.getElementById("loginSubmitBtn"),
+    registerForm: document.getElementById("registerForm"),
+    registerName: document.getElementById("registerName"),
+    registerEmail: document.getElementById("registerEmail"),
+    registerPassword: document.getElementById("registerPassword"),
+    registerSubmitBtn: document.getElementById("registerSubmitBtn"),
+    userAvatar: document.getElementById("userAvatar"),
+    userNameDisplay: document.getElementById("userNameDisplay"),
+    userEmailDisplay: document.getElementById("userEmailDisplay"),
+    logoutBtn: document.getElementById("logoutBtn"),
     appShell: document.getElementById("appShell"),
     sidebar: document.getElementById("sidebar"),
     sidebarBackdrop: document.getElementById("sidebarBackdrop"),
@@ -270,11 +290,11 @@
       rawCodeTexts.push(cleanCode);
       codeBlocks.push(
         `<div class="code-block">` +
-          `<div class="code-block-header">` +
-            `<span>${safeLang}</span>` +
-            `<button type="button" class="code-copy-btn" data-copy-code="${idx}">Copy code</button>` +
-          `</div>` +
-          `<pre><code>${escapeHtml(cleanCode)}</code></pre>` +
+        `<div class="code-block-header">` +
+        `<span>${safeLang}</span>` +
+        `<button type="button" class="code-copy-btn" data-copy-code="${idx}">Copy code</button>` +
+        `</div>` +
+        `<pre><code>${escapeHtml(cleanCode)}</code></pre>` +
         `</div>`
       );
       return `\n\u0000CB${idx}\u0000\n`;
@@ -351,8 +371,8 @@
         const thead = `<thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>`;
         const tbody = bodyRows.length
           ? `<tbody>${bodyRows
-              .map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join("")}</tr>`)
-              .join("")}</tbody>`
+            .map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join("")}</tr>`)
+            .join("")}</tbody>`
           : "";
         output.push(`<div class="table-wrap"><table>${thead}${tbody}</table></div>`);
         continue;
@@ -547,8 +567,8 @@
       selectedLang === "hi"
         ? "हिन्दी"
         : selectedLang === "gu"
-        ? "ગુજરાતી"
-        : "English";
+          ? "ગુજરાતી"
+          : "English";
     el.voiceStatusText.textContent = `Listening (${langName})... Speak now`;
 
     recognition.onresult = (event) => {
@@ -663,16 +683,165 @@
     el.lightboxImg.src = "";
   }
 
+  function userChatStorageKey() {
+    return state.currentUser
+      ? `${STORAGE_KEYS.activeChatId}_${state.currentUser.id}`
+      : STORAGE_KEYS.activeChatId;
+  }
+
+  function getInitials(name) {
+    const parts = String(name || "U").trim().split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return (parts[0] || "U").slice(0, 2).toUpperCase();
+  }
+
+  function setAuthError(message) {
+    if (!message) {
+      el.authError.textContent = "";
+      el.authError.hidden = true;
+      return;
+    }
+    el.authError.textContent = message;
+    el.authError.hidden = false;
+  }
+
+  function switchAuthTab(mode) {
+    const isLogin = mode === "login";
+    setAuthError("");
+    el.tabLogin.classList.toggle("active", isLogin);
+    el.tabLogin.setAttribute("aria-selected", String(isLogin));
+    el.tabRegister.classList.toggle("active", !isLogin);
+    el.tabRegister.setAttribute("aria-selected", String(!isLogin));
+    el.loginForm.hidden = !isLogin;
+    el.registerForm.hidden = isLogin;
+    (isLogin ? el.loginEmail : el.registerName).focus();
+  }
+
+  function showAuthScreen(mode = "login") {
+    stopSpeaking();
+    stopListening();
+    clearSelectedAttachment();
+    state.currentUser = null;
+    state.conversations = [];
+    state.activeConversationId = null;
+    el.conversationList.innerHTML = "";
+    el.messagesList.innerHTML = "";
+    showWelcomeView();
+    el.appShell.hidden = true;
+    el.authScreen.hidden = false;
+    switchAuthTab(mode);
+  }
+
+  async function enterAuthenticatedApp(user) {
+    state.currentUser = user;
+    el.userAvatar.textContent = getInitials(user.name);
+    el.userNameDisplay.textContent = user.name;
+    el.userEmailDisplay.textContent = user.email;
+    el.authScreen.hidden = true;
+    el.appShell.hidden = false;
+    setAuthError("");
+
+    await checkHealth();
+    await loadConversations();
+
+    const savedChatId = localStorage.getItem(userChatStorageKey());
+    if (savedChatId && state.conversations.some((c) => c.id === savedChatId)) {
+      await openConversation(savedChatId);
+    } else {
+      startNewChat();
+    }
+  }
+
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    const email = el.loginEmail.value.trim();
+    const password = el.loginPassword.value;
+    if (!email || !password) {
+      setAuthError("Please enter both your email and password.");
+      return;
+    }
+
+    el.loginSubmitBtn.disabled = true;
+    try {
+      const data = await apiRequest("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+        skipAuthRedirect: true,
+      });
+      el.loginForm.reset();
+      await enterAuthenticatedApp(data.user);
+      showToast(`Welcome back, ${data.user.name}!`);
+    } catch (err) {
+      setAuthError(err.message || "Could not sign in.");
+    } finally {
+      el.loginSubmitBtn.disabled = false;
+    }
+  }
+
+  async function handleRegisterSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    const name = el.registerName.value.trim();
+    const email = el.registerEmail.value.trim();
+    const password = el.registerPassword.value;
+    if (name.length < 2) {
+      setAuthError("Please enter your name (at least 2 characters).");
+      return;
+    }
+    if (!email || !email.includes("@")) {
+      setAuthError("Please enter a valid email address.");
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError("Password must be at least 6 characters long.");
+      return;
+    }
+
+    el.registerSubmitBtn.disabled = true;
+    try {
+      const data = await apiRequest("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({ name, email, password }),
+        skipAuthRedirect: true,
+      });
+      el.registerForm.reset();
+      await enterAuthenticatedApp(data.user);
+      showToast(`Account created! Welcome, ${data.user.name}.`);
+    } catch (err) {
+      setAuthError(err.message || "Could not create account.");
+    } finally {
+      el.registerSubmitBtn.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await apiRequest("/api/auth/logout", {
+        method: "POST",
+        skipAuthRedirect: true,
+      });
+    } catch {
+      // Clear local UI even if network fails
+    }
+    showAuthScreen("login");
+    showToast("Signed out.");
+  }
+
   // ---------- API Client ----------
 
   async function apiRequest(path, options = {}) {
-    const isFormData = options.body instanceof FormData;
+    const { skipAuthRedirect = false, ...fetchOptions } = options;
+    const isFormData = fetchOptions.body instanceof FormData;
     const headers = isFormData
-      ? { ...(options.headers || {}) }
-      : { "Content-Type": "application/json", ...(options.headers || {}) };
+      ? { ...(fetchOptions.headers || {}) }
+      : { "Content-Type": "application/json", ...(fetchOptions.headers || {}) };
 
     const response = await fetch(`${API_BASE}${path}`, {
-      ...options,
+      credentials: "same-origin",
+      ...fetchOptions,
       headers,
     });
 
@@ -684,6 +853,10 @@
     }
 
     if (!response.ok) {
+      if (response.status === 401 && !skipAuthRedirect) {
+        showAuthScreen("login");
+        showToast("Please sign in to continue.");
+      }
       const errorMessage =
         data?.error?.message ||
         data?.detail ||
@@ -699,9 +872,10 @@
 
   async function checkHealth() {
     try {
-      const data = await apiRequest("/api/health");
+      const data = await apiRequest("/api/health", { skipAuthRedirect: true });
       state.health = data;
       el.appVersionBadge.textContent = `v${data.version}`;
+      if (el.authVersionBadge) el.authVersionBadge.textContent = `v${data.version}`;
 
       if (data.database !== "connected") {
         el.statusDot.className = "status-dot offline";
@@ -715,8 +889,8 @@
           data.ai_provider === "gemini"
             ? "Gemini"
             : data.ai_provider === "openai"
-            ? "OpenAI"
-            : "AI Ready";
+              ? "OpenAI"
+              : "AI Ready";
         el.statusText.textContent = `Ready · ${labelProvider}`;
         el.configBanner.hidden = true;
       } else {
@@ -1084,7 +1258,7 @@
     clearSelectedAttachment();
     state.activeConversationId = null;
     state.activeTitle = "New Chat";
-    localStorage.removeItem(STORAGE_KEYS.activeChatId);
+    localStorage.removeItem(userChatStorageKey());
     el.chatTitle.textContent = "New Chat";
     showWelcomeView();
     renderConversationList();
@@ -1099,7 +1273,7 @@
       const detail = await apiRequest(`/api/chats/${encodeURIComponent(conversationId)}`);
       state.activeConversationId = detail.id;
       state.activeTitle = detail.title;
-      localStorage.setItem(STORAGE_KEYS.activeChatId, detail.id);
+      localStorage.setItem(userChatStorageKey(), detail.id);
       el.chatTitle.textContent = detail.title;
 
       el.messagesList.innerHTML = "";
@@ -1120,7 +1294,7 @@
       closeMobileSidebar();
     } catch (err) {
       if (err.status === 404) {
-        localStorage.removeItem(STORAGE_KEYS.activeChatId);
+        localStorage.removeItem(userChatStorageKey());
         startNewChat();
         await loadConversations();
       } else {
@@ -1239,8 +1413,8 @@
       mediaKind === "video"
         ? "Analyzing your video..."
         : mediaKind === "image"
-        ? "Analyzing your photo..."
-        : "NexusMind is thinking...";
+          ? "Analyzing your photo..."
+          : "NexusMind is thinking...";
     appendTypingIndicator(loadingText);
 
     const selectedLanguage = languageOverride || el.languageSelect.value || "auto";
@@ -1297,7 +1471,7 @@
       state.activeConversationId = result.conversation_id;
       state.activeTitle = result.conversation_title;
       el.chatTitle.textContent = result.conversation_title;
-      localStorage.setItem(STORAGE_KEYS.activeChatId, result.conversation_id);
+      localStorage.setItem(userChatStorageKey(), result.conversation_id);
 
       appendAssistantMessage(result.assistant_message.content, {
         createdAt: result.assistant_message.created_at,
@@ -1326,6 +1500,24 @@
   // ---------- Event Bindings ----------
 
   function bindEvents() {
+    el.authThemeToggle.addEventListener("click", toggleTheme);
+    el.tabLogin.addEventListener("click", () => switchAuthTab("login"));
+    el.tabRegister.addEventListener("click", () => switchAuthTab("register"));
+    el.loginForm.addEventListener("submit", handleLoginSubmit);
+    el.registerForm.addEventListener("submit", handleRegisterSubmit);
+    el.logoutBtn.addEventListener("click", handleLogout);
+
+    document.querySelectorAll(".pw-toggle-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.getAttribute("data-toggle-pw");
+        const input = document.getElementById(targetId);
+        if (!input) return;
+        const showing = input.type === "text";
+        input.type = showing ? "password" : "text";
+        btn.textContent = showing ? "Show" : "Hide";
+      });
+    });
+
     el.sidebarCollapseBtn.addEventListener("click", toggleSidebar);
     el.menuOpenBtn.addEventListener("click", toggleSidebar);
     el.sidebarBackdrop.addEventListener("click", closeMobileSidebar);
@@ -1462,13 +1654,12 @@
     autoResizeInput();
 
     await checkHealth();
-    await loadConversations();
 
-    const savedChatId = localStorage.getItem(STORAGE_KEYS.activeChatId);
-    if (savedChatId && state.conversations.some((c) => c.id === savedChatId)) {
-      await openConversation(savedChatId);
-    } else if (savedChatId) {
-      localStorage.removeItem(STORAGE_KEYS.activeChatId);
+    try {
+      const user = await apiRequest("/api/auth/me", { skipAuthRedirect: true });
+      await enterAuthenticatedApp(user);
+    } catch {
+      showAuthScreen("login");
     }
   }
 

@@ -5,6 +5,17 @@ All notable changes to **NexusMind** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **User Authentication (Login / Signup / Logout):** Each user creates their own NexusMind account and lands on a clean, private **New Chat** home page.
+- New `users` and `user_sessions` SQLAlchemy tables with stdlib `scrypt` salted password hashing and SHA-256 hashed server-side session tokens (`HttpOnly`, `SameSite=Lax` cookie + optional `Authorization: Bearer` header for future mobile apps).
+- Strict `user_id` ownership isolation across all chat, message, and uploaded photo/video attachment endpoints (unauthorized cross-user lookups return `404`).
+- Automatic non-breaking SQLite schema upgrade in `init_db()` adding `conversations.user_id` while preserving legacy pre-v1.2 chats safely out of sight from newly registered friends.
+- New auth routes: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`.
+- Sleek Auth Gate screen (Sign In / Create Account tabs, password show/hide toggle, inline errors, dark/light theme toggle) and sidebar **User Profile Card** with Logout button.
+- Per-user rate limiting keyed by authenticated `user_id`.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

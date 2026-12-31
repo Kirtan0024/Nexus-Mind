@@ -1,4 +1,4 @@
-"""Business logic for conversations, context loading, media uploads, and AI chat orchestration."""
+"""Business logic for private per-user conversations, media uploads, and AI chat."""
 
 from __future__ import annotations
 
@@ -66,17 +66,17 @@ def serialize_message(message: Message) -> MessageOut:
     )
 
 
-def create_conversation(db: Session, title: str | None = None) -> Conversation:
-    """Create and persist a new empty conversation."""
-    conversation = Conversation(title=title or "New Chat")
+def create_conversation(db: Session, *, user_id: str, title: str | None = None) -> Conversation:
+    """Create and persist a new empty private conversation for a user."""
+    conversation = Conversation(user_id=user_id, title=title or "New Chat")
     db.add(conversation)
     db.commit()
     db.refresh(conversation)
     return conversation
 
 
-def list_conversations(db: Session) -> list[ConversationOut]:
-    """Return all conversations sorted newest-active first, including message counts."""
+def list_conversations(db: Session, *, user_id: str) -> list[ConversationOut]:
+    """Return only the specified user's conversations sorted newest-active first."""
     count_subq = (
         select(
             Message.conversation_id,
@@ -89,6 +89,7 @@ def list_conversations(db: Session) -> list[ConversationOut]:
     stmt = (
         select(Conversation, func.coalesce(count_subq.c.msg_count, 0))
         .outerjoin(count_subq, Conversation.id == count_subq.c.conversation_id)
+        .where(Conversation.user_id == user_id)
         .order_by(Conversation.updated_at.desc(), Conversation.created_at.desc())
     )
 
@@ -105,25 +106,38 @@ def list_conversations(db: Session) -> list[ConversationOut]:
     ]
 
 
-def get_conversation_or_raise(db: Session, conversation_id: str) -> Conversation:
-    """Fetch a conversation by ID or raise ConversationNotFoundError."""
-    conversation = db.get(Conversation, conversation_id)
+def get_conversation_or_raise(db: Session, conversation_id: str, *, user_id: str) -> Conversation:
+    """Fetch a conversation strictly owned by user_id, else raise 404."""
+    stmt = select(Conversation).where(
+        Conversation.id == conversation_id,
+        Conversation.user_id == user_id,
+    )
+    conversation = db.scalar(stmt)
     if conversation is None:
         raise ConversationNotFoundError("Conversation not found.")
     return conversation
 
 
-def get_attachment_or_raise(db: Session, attachment_id: str) -> Attachment:
-    """Fetch an attachment record by ID or raise ConversationNotFoundError."""
-    attachment = db.get(Attachment, attachment_id)
+def get_attachment_or_raise(db: Session, attachment_id: str, *, user_id: str) -> Attachment:
+    """Fetch an attachment strictly owned by user_id, else raise 404."""
+    stmt = (
+        select(Attachment)
+        .join(Message, Attachment.message_id == Message.id)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .where(
+            Attachment.id == attachment_id,
+            Conversation.user_id == user_id,
+        )
+    )
+    attachment = db.scalar(stmt)
     if attachment is None:
         raise ConversationNotFoundError("Attachment not found.")
     return attachment
 
 
-def get_conversation_messages(db: Session, conversation_id: str) -> list[Message]:
-    """Fetch ordered messages (with attachments) for a conversation."""
-    get_conversation_or_raise(db, conversation_id)
+def get_conversation_messages(db: Session, conversation_id: str, *, user_id: str) -> list[Message]:
+    """Fetch ordered messages (with attachments) for a user-owned conversation."""
+    get_conversation_or_raise(db, conversation_id, user_id=user_id)
     stmt = (
         select(Message)
         .options(selectinload(Message.attachments))
@@ -133,10 +147,12 @@ def get_conversation_messages(db: Session, conversation_id: str) -> list[Message
     return list(db.scalars(stmt).all())
 
 
-def get_conversation_detail(db: Session, conversation_id: str) -> ConversationDetailOut:
-    """Fetch a conversation together with all its messages and attachments."""
-    conversation = get_conversation_or_raise(db, conversation_id)
-    messages = get_conversation_messages(db, conversation_id)
+def get_conversation_detail(
+    db: Session, conversation_id: str, *, user_id: str
+) -> ConversationDetailOut:
+    """Fetch a user-owned conversation together with all its messages and attachments."""
+    conversation = get_conversation_or_raise(db, conversation_id, user_id=user_id)
+    messages = get_conversation_messages(db, conversation_id, user_id=user_id)
     return ConversationDetailOut(
         id=conversation.id,
         title=conversation.title,
@@ -147,9 +163,9 @@ def get_conversation_detail(db: Session, conversation_id: str) -> ConversationDe
     )
 
 
-def delete_conversation(db: Session, conversation_id: str) -> None:
-    """Delete a conversation, associated messages, and any uploaded media files."""
-    conversation = get_conversation_or_raise(db, conversation_id)
+def delete_conversation(db: Session, conversation_id: str, *, user_id: str) -> None:
+    """Delete a user-owned conversation, its messages, and uploaded media files."""
+    conversation = get_conversation_or_raise(db, conversation_id, user_id=user_id)
     att_stmt = (
         select(Attachment.stored_filename)
         .join(Message, Attachment.message_id == Message.id)
@@ -167,6 +183,7 @@ def delete_conversation(db: Session, conversation_id: str) -> None:
 async def _run_chat_turn(
     *,
     db: Session,
+    user_id: str,
     ai_service: BaseAIProvider,
     settings: Settings,
     raw_message: str,
@@ -174,7 +191,7 @@ async def _run_chat_turn(
     language: LanguageCode,
     media: ValidatedMedia | None = None,
 ) -> ChatResponse:
-    """Shared atomic orchestration for text-only and photo/video chat turns."""
+    """Shared atomic orchestration for private text and photo/video chat turns."""
     cleaned_message = raw_message.strip()
     if not cleaned_message and media is None:
         raise ValidationFailedError("Message cannot be empty or whitespace only.")
@@ -187,7 +204,7 @@ async def _run_chat_turn(
     history_messages: list[Message] = []
 
     if conversation_id:
-        existing_conversation = get_conversation_or_raise(db, conversation_id)
+        existing_conversation = get_conversation_or_raise(db, conversation_id, user_id=user_id)
         history_stmt = (
             select(Message)
             .where(Message.conversation_id == existing_conversation.id)
@@ -196,7 +213,6 @@ async def _run_chat_turn(
         )
         history_messages = list(reversed(db.scalars(history_stmt).all()))
 
-    # Resolve language from user text (or selected preference if media-only)
     resolution = resolve_language(cleaned_message, selected_language=language)
     prompt_text = cleaned_message or (
         default_prompt_for_media(media.media_type, resolution.language) if media else ""
@@ -216,7 +232,6 @@ async def _run_chat_turn(
         )
     turns.append(ChatTurn(role="user", content=prompt_text, attachments=ai_attachments))
 
-    # Call AI provider before persisting so failures never leave orphan rows or files
     ai_result = await ai_service.generate_reply(
         system_prompt=system_prompt,
         messages=turns,
@@ -230,7 +245,6 @@ async def _run_chat_turn(
         now = utc_now()
         reply_time = max(now + timedelta(microseconds=1000), datetime.now(timezone.utc))
 
-        # Friendly title if user uploaded media with no typed message
         title_source = cleaned_message or (
             f"Video: {media.original_filename}"
             if media and media.media_type == "video"
@@ -241,6 +255,7 @@ async def _run_chat_turn(
 
         if existing_conversation is None:
             conversation = Conversation(
+                user_id=user_id,
                 title=generate_conversation_title(title_source),
                 created_at=now,
                 updated_at=reply_time,
@@ -305,13 +320,15 @@ async def _run_chat_turn(
 async def process_chat_message(
     *,
     db: Session,
+    user_id: str,
     ai_service: BaseAIProvider,
     settings: Settings,
     request: ChatRequest,
 ) -> ChatResponse:
-    """Process a standard text chat turn."""
+    """Process a standard private text chat turn."""
     return await _run_chat_turn(
         db=db,
+        user_id=user_id,
         ai_service=ai_service,
         settings=settings,
         raw_message=request.message,
@@ -324,6 +341,7 @@ async def process_chat_message(
 async def process_multimodal_chat_message(
     *,
     db: Session,
+    user_id: str,
     ai_service: BaseAIProvider,
     settings: Settings,
     message: str,
@@ -331,9 +349,10 @@ async def process_multimodal_chat_message(
     language: LanguageCode,
     media: ValidatedMedia,
 ) -> ChatResponse:
-    """Process a chat turn containing an uploaded photo or video."""
+    """Process a private chat turn containing an uploaded photo or video."""
     return await _run_chat_turn(
         db=db,
+        user_id=user_id,
         ai_service=ai_service,
         settings=settings,
         raw_message=message,

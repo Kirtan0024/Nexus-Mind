@@ -74,6 +74,16 @@ class ConversationNotFoundError(NexusMindError):
     error_code = "CONVERSATION_NOT_FOUND"
 
 
+class AuthenticationError(NexusMindError):
+    status_code = status.HTTP_401_UNAUTHORIZED
+    error_code = "AUTH_REQUIRED"
+
+
+class ConflictError(NexusMindError):
+    status_code = status.HTTP_409_CONFLICT
+    error_code = "CONFLICT"
+
+
 class ValidationFailedError(NexusMindError):
     status_code = status.HTTP_400_BAD_REQUEST
     error_code = "VALIDATION_ERROR"

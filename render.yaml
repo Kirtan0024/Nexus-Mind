@@ -1,0 +1,44 @@
+# Render Blueprint for NexusMind v1.2.0 (24/7 Public HTTPS Deployment)
+# Docs: https://render.com/docs/blueprint-spec
+
+services:
+  - type: web
+    name: nexusmind
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips=*
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.11
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL
+        value: gemini-3.5-flash-lite
+      # Set your secret Gemini API key privately in the Render dashboard (never in Git!)
+      - key: AI_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nexusmind-db
+          property: connectionString
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_REQUESTS
+        value: "30"
+      - key: RATE_LIMIT_WINDOW_SECONDS
+        value: "60"
+
+databases:
+  - name: nexusmind-db
+    plan: free
+    databaseName: nexusmind
+    user: nexusmind

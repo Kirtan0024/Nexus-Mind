@@ -61,10 +61,14 @@ class Settings(BaseSettings):
     max_image_size_mb: int = Field(default=10, ge=1, le=20)
     max_video_size_mb: int = Field(default=25, ge=1, le=100)
 
-    # Rate limiting (per client IP, sliding window)
+    # Rate limiting (per client IP / user, sliding window)
     rate_limit_enabled: bool = True
     rate_limit_requests: int = Field(default=30, ge=1, le=1000)
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+
+    # Authentication & session settings
+    session_cookie_name: str = "nexusmind_session"
+    session_expire_days: int = Field(default=7, ge=1, le=90)
 
     @field_validator("ai_provider", mode="before")
     @classmethod

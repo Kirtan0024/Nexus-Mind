@@ -15,7 +15,7 @@ from backend.config import BASE_DIR, get_settings
 from backend.database import init_db
 from backend.exceptions import configure_logging, register_exception_handlers
 from backend.rate_limiter import SlidingWindowRateLimiter
-from backend.routes import chat, conversations
+from backend.routes import auth, chat, conversations
 from backend.version import APP_DESCRIPTION, APP_NAME, APP_VERSION
 
 FRONTEND_DIR: Path = BASE_DIR / "frontend"
@@ -80,6 +80,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     # API routes
+    app.include_router(auth.router)
     app.include_router(chat.router)
     app.include_router(conversations.router)
 
